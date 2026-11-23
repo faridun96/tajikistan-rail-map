@@ -10,6 +10,7 @@ import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { createTrains } from './trains.js';
 
 const DATA = window.RAIL_DATA;
 const $ = (s) => document.querySelector(s);
@@ -17,7 +18,7 @@ const kmText = (c) => 'КМ ' + c.replace(/\s*км/gi, '').replace(' / ', ' · '
 const fmtKm = (v) => (v < 10 ? v.toFixed(1) : Math.round(v)).toString().replace('.', ',') + ' км';
 const BG = new THREE.Color('#04070d');
 const EX = 3;          // вертикальное преувеличение рельефа
-const LIFT = 0.1;      // подъём путей над поверхностью, км
+const LIFT = 0.03;     // подъём путей над поверхностью, км (пути «положены» на ту же сетку, что и рельеф)
 
 // ============================================================
 //  Рендер
@@ -43,10 +44,13 @@ container.appendChild(labelRenderer.domElement);
 const scene = new THREE.Scene();
 scene.background = BG;
 scene.fog = new THREE.FogExp2(BG, 0.002);
+// свет — для 3D-моделей поездов (рельеф и линии светятся сами)
+scene.add(new THREE.HemisphereLight('#c9d6ff', '#2a2f36', 1.6));
+const sun = new THREE.DirectionalLight('#fff4e0', 2.4); sun.position.set(-0.6, 0.75, -0.4); scene.add(sun);
 
 const camera = new THREE.PerspectiveCamera(38, innerWidth / innerHeight, 0.1, 6000);
 const controls = new MapControls(camera, renderer.domElement);
-Object.assign(controls, { enableDamping: true, dampingFactor: 0.08, minDistance: 1.2, maxDistance: 1500, maxPolarAngle: 1.25, zoomToCursor: true, screenSpacePanning: false });
+Object.assign(controls, { enableDamping: true, dampingFactor: 0.08, minDistance: 0.04, maxDistance: 1500, maxPolarAngle: 1.25, zoomToCursor: true, screenSpacePanning: false });
 
 const composer = new EffectComposer(renderer);
 composer.addPass(new RenderPass(scene, camera));
@@ -433,12 +437,12 @@ for (const r of DATA.realTracks || []) addBig('путь по OpenStreetMap · К
 // ============================================================
 //  Поезда
 // ============================================================
-const TRAIL = 16, SPACING = 0.28;
-const trains = [];
-for (const s of DATA.sections) for (const b of s.branches) {
-  const n = Math.max(1, Math.round(b.path.total / 40));
-  for (let i = 0; i < n; i++) trains.push({ b, s, phase: (i / n) * 2 * b.path.total + Math.random() * 10, speed: 7 + Math.random() * 3 });
-}
+const TRAIL = 16;
+// 3D-составы (тепловоз + вагоны в реальных размерах)
+const allBranches = DATA.sections.flatMap((s) => s.branches);
+const trainSys = createTrains(scene, allBranches, pointAt);
+const trains = trainSys.trains.map((t) => ({ ...t, s: t.b.sec, ref: t }));
+let trainRate = 30; // во сколько раз ускорено время
 const trainGeo = new THREE.BufferGeometry();
 const tPos = new Float32Array(trains.length * TRAIL * 3), tCol = new Float32Array(trains.length * TRAIL * 3), tSize = new Float32Array(trains.length * TRAIL);
 trains.forEach((t, i) => {
@@ -452,18 +456,19 @@ trainGeo.setAttribute('position', new THREE.BufferAttribute(tPos, 3));
 trainGeo.setAttribute('aColor', new THREE.BufferAttribute(tCol, 3));
 trainGeo.setAttribute('size', new THREE.BufferAttribute(tSize, 1));
 const trainMat = new THREE.ShaderMaterial({
-  uniforms: { uPR: { value: renderer.getPixelRatio() } }, transparent: true, depthWrite: false, depthTest: false, blending: THREE.AdditiveBlending,
+  uniforms: { uPR: { value: renderer.getPixelRatio() }, uFade: { value: 1 } }, transparent: true, depthWrite: false, depthTest: false, blending: THREE.AdditiveBlending,
   vertexShader: `attribute float size; attribute vec3 aColor; varying vec3 vC; uniform float uPR;
     void main(){ vC = aColor; vec4 mv = modelViewMatrix * vec4(position,1.0); gl_PointSize = size * uPR; gl_Position = projectionMatrix * mv; }`,
-  fragmentShader: `varying vec3 vC; void main(){ float d = length(gl_PointCoord - 0.5) * 2.0; float a = pow(max(0.0, 1.0 - d), 1.8); gl_FragColor = vec4(vC * a * 1.6, 1.0); }`,
+  fragmentShader: `varying vec3 vC; uniform float uFade; void main(){ float d = length(gl_PointCoord - 0.5) * 2.0; float a = pow(max(0.0, 1.0 - d), 1.8); gl_FragColor = vec4(vC * a * 1.6 * uFade, 1.0); }`,
 });
 const trainPoints = new THREE.Points(trainGeo, trainMat);
 trainPoints.frustumCulled = false; trainPoints.renderOrder = 12; scene.add(trainPoints);
 const tmpV = new THREE.Vector3();
-function updateTrains(time) {
+// светящаяся метка поезда: «голова» у тепловоза и хвост вдоль состава — видна издалека, вблизи гаснет
+function updateTrains() {
   trains.forEach((t, i) => {
-    const P = t.b.path, L = P.total, s = (t.phase + time * t.speed) % (2 * L), d = s < L ? s : 2 * L - s, dir = s < L ? 1 : -1;
-    for (let k = 0; k < TRAIL; k++) { pointAt(P, d - dir * k * SPACING, tmpV); tPos.set([tmpV.x, tmpV.y + 0.05, tmpV.z], (i * TRAIL + k) * 3); }
+    const r = t.ref, P = r.b.path, step = Math.max(r.length, 0.25) / TRAIL;
+    for (let k = 0; k < TRAIL; k++) { pointAt(P, r.headArc - r.dir * k * step, tmpV); tPos.set([tmpV.x, tmpV.y + 0.02, tmpV.z], (i * TRAIL + k) * 3); }
   });
   trainGeo.attributes.position.needsUpdate = true;
 }
@@ -685,8 +690,34 @@ const toggles = { labels: true, chain: true, ticks: true, relief: true, trains: 
 document.querySelectorAll('[data-toggle]').forEach((b) => b.addEventListener('click', () => {
   const k = b.dataset.toggle; toggles[k] = !toggles[k]; b.classList.toggle('on', toggles[k]);
   if (k === 'relief') reliefTarget = toggles.relief ? 1 : 0;
-  if (k === 'trains') trainPoints.visible = toggles.trains;
+  if (k === 'trains') { trainPoints.visible = toggles.trains; trainSys.setVisible(toggles.trains); if (!toggles.trains) stopFollow(); }
 }));
+// ---------- слежение за поездом ----------
+let follow = null; const followPrev = new THREE.Vector3();
+const followBox = $('#follow');
+function stopFollow() { follow = null; followBox.hidden = true; $('#followBtn').classList.remove('on'); }
+function startFollow(t) {
+  follow = t; followPrev.copy(t.pos); selectStation(null);
+  if (!toggles.trains) $('[data-toggle=trains]').click();
+  // камера спереди-сбоку от тепловоза, смотрит на состав
+  const p = t.pos.clone().add(t.fwd.clone().multiplyScalar(-0.03)), side = new THREE.Vector3(-t.fwd.z, 0, t.fwd.x).normalize();
+  flyToState(p, p.clone().add(t.fwd.clone().multiplyScalar(0.05)).add(side.multiplyScalar(0.085)).add(new THREE.Vector3(0, 0.045, 0)), 1.6);
+  dismissHint();
+  followBox.hidden = false; $('#followBtn').classList.add('on');
+}
+$('#followBtn').addEventListener('click', () => {
+  const list = trainSys.trains;
+  if (!follow) { // ближайший к центру экрана
+    const c = controls.target; startFollow(list.slice().sort((a, b) => a.pos.distanceTo(c) - b.pos.distanceTo(c))[0]);
+  } else startFollow(list[(list.indexOf(follow) + 1) % list.length]); // следующий поезд
+});
+$('#followStop').addEventListener('click', stopFollow);
+const RATES = [1, 10, 30, 100];
+$('#speedBtn').addEventListener('click', () => {
+  trainRate = RATES[(RATES.indexOf(trainRate) + 1) % RATES.length];
+  $('#speedBtn').textContent = 'Скорость ×' + trainRate;
+});
+renderer.domElement.addEventListener('pointerdown', (e) => { if (follow && e.button === 0) stopFollow(); }); // сдвиг карты — перестаём следить
 document.querySelectorAll('[data-view]').forEach((b) => b.addEventListener('click', () => {
   const v = b.dataset.view, d = controls.getDistance();
   if (v === 'top') flyTo(controls.target, d, 0.001, 0);
@@ -787,6 +818,7 @@ function applyHash() {
   if (st) { selectStation(st, true); if (h.get('d')) flyTo(st.pos, +h.get('d'), h.get('top') ? 0.001 : 0.85); }
   else if (sec) focusSection(sec);
   else if (h.get('v') === 'country') document.querySelector('[data-view=country]').click();
+  else if (h.get('train')) setTimeout(() => startFollow(trainSys.trains[(+h.get('train') || 0) % trainSys.trains.length]), 200); // #train=3 — сразу следить за поездом
   else fitBox(bounds, 0.68);
 }
 addEventListener('hashchange', applyHash);
@@ -811,8 +843,20 @@ function frame() {
     controls.target.lerpVectors(tween.fromT, tween.toT, e); camera.position.lerpVectors(tween.fromP, tween.toP, e);
     if (k >= 1) tween = null;
   }
+  // поезда: двигаем до обновления камеры, чтобы она следовала без рывков
+  if (toggles.trains) { trainSys.update(dt, trainRate); updateTrains(); }
+  if (follow) { // камера едет вместе с поездом (и во время подлёта тоже)
+    const d = follow.pos.clone().sub(followPrev); followPrev.copy(follow.pos);
+    if (tween) { tween.toT.add(d); tween.toP.add(d); } else { controls.target.add(d); camera.position.add(d); }
+    const sp = Math.round(follow.speed * 3600);
+    followBox.querySelector('b').textContent = follow.name + ' · ' + follow.cars.length + ' ед.';
+    followBox.querySelector('span').textContent = follow.b.name + ' · ' + sp + ' км/ч' + (trainRate > 1 ? ' (показ ×' + trainRate + ')' : '');
+  }
   controls.update();
   const dist = controls.getDistance();
+  // ближняя/дальняя плоскости камеры — под масштаб (можно подлететь к вагону вплотную)
+  const nearV = THREE.MathUtils.clamp(dist * 0.02, 0.0008, 1), farV = Math.max(900, dist * 12);
+  if (Math.abs(camera.near - nearV) / nearV > 0.2 || camera.far !== farV) { camera.near = nearV; camera.far = farV; camera.updateProjectionMatrix(); }
   scene.fog.density = 0.55 / Math.max(dist, 30);
   terrainUniforms.uFog.value = scene.fog.density;
 
@@ -826,11 +870,13 @@ function frame() {
   const dashOp = 1 - THREE.MathUtils.smoothstep(dist, 25, 60);
   for (const s of DATA.sections) s.mats.dash.opacity = dashOp * (activeSection && activeSection !== s ? 0.2 : 0.9);
 
-  kmTicks.material.opacity = toggles.ticks ? kmTicks.userData.base * (1 - THREE.MathUtils.smoothstep(dist, 70, 140)) : 0;
-  pkTicks.material.opacity = toggles.ticks ? pkTicks.userData.base * (1 - THREE.MathUtils.smoothstep(dist, 14, 30)) : 0;
+  const closeFade = THREE.MathUtils.smoothstep(dist, 0.5, 1.1); // совсем вблизи (у поезда) штрихи и подписи не нужны
+  kmTicks.material.opacity = toggles.ticks ? kmTicks.userData.base * (1 - THREE.MathUtils.smoothstep(dist, 70, 140)) * closeFade : 0;
+  pkTicks.material.opacity = toggles.ticks ? pkTicks.userData.base * (1 - THREE.MathUtils.smoothstep(dist, 14, 30)) * closeFade : 0;
   kmTicks.visible = kmTicks.material.opacity > 0.01; pkTicks.visible = pkTicks.material.opacity > 0.01;
   pkLabels.mat.uniforms.uScale.value = innerHeight / (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2));
-  pkLabels.mat.uniforms.uOpacity.value = toggles.ticks ? 1 - THREE.MathUtils.smoothstep(dist, 9, 14) : 0;
+  pkLabels.mat.uniforms.uOpacity.value = toggles.ticks ? (1 - THREE.MathUtils.smoothstep(dist, 9, 14)) * closeFade : 0;
+  for (const s of DATA.sections) { s.mats.ghost.opacity = (activeSection && activeSection !== s ? 0.08 : 0.35) * THREE.MathUtils.smoothstep(dist, 1.5, 4); s.mats.glow.opacity = (activeSection && activeSection !== s ? 0.03 : 0.13) * THREE.MathUtils.smoothstep(dist, 0.3, 1.5); }
   pkLabels.pts.visible = pkLabels.mat.uniforms.uOpacity.value > 0.01;
 
   const sc = (markerSc = THREE.MathUtils.clamp(dist * 0.0085, 0.012, 3.2));
@@ -842,8 +888,8 @@ function frame() {
     o.halo.material.uniforms.uOpacity.value = 0.45 + 0.25 * Math.sin(time * 2 + s.idx * 0.7) + (hov ? 0.4 : 0);
     if (o.diamond) { o.diamond.rotation.y = time * 1.4; o.diamond.position.y = 2.2 + Math.sin(time * 2 + s.idx) * 0.25; }
   }
-  if (toggles.trains) updateTrains(time);
   trainPoints.visible = toggles.trains && ik > 0.6;
+  trainMat.uniforms.uFade.value = THREE.MathUtils.smoothstep(dist, 4, 18); // вблизи видна сама модель
 
   updateHud(dist);
   composer.render();

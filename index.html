@@ -74,6 +74,10 @@
       <button data-view="reset">Вся сеть</button>
       <button data-view="country">Вся страна</button>
     </div>
+    <div class="group">
+      <button id="followBtn" title="Подлететь к поезду и следить за ним (повторное нажатие — следующий поезд)">Следить за поездом</button>
+      <button id="speedBtn" title="Ускорение движения поездов">Скорость ×30</button>
+    </div>
   </div>
 
   <div class="hud">
@@ -83,6 +87,7 @@
 
   <div class="hint" id="hint">Перетаскивание — сдвиг · Правая кнопка — поворот · Колесо — масштаб · Клик по станции — подробности</div>
   <div class="tooltip" id="tooltip"></div>
+  <div class="panel follow" id="follow" hidden><div><b></b><span></span></div><button id="followStop" aria-label="Перестать следить">×</button></div>
   <div class="credits">Рельеф: AWS Terrain Tiles (SRTM и др.) · Пути, станции и граница Таджикистана: © участники OpenStreetMap · Границы соседей: Natural Earth</div>
   <button class="panel legend-toggle" id="legendToggle">Участки</button>
 
