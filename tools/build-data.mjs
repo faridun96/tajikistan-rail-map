@@ -342,24 +342,29 @@ const foreignStations = stations.filter(isForeign).map(s => { const w = s.branch
 (function realGeometry() { // отдельная функция: так V8 не пытается оптимизировать весь скрипт целиком
   const tracksFile = path.join(here, 'osm-tracks.json');
   const railsFile = path.join(here, 'cache', 'osm-rails.json');
-  const saved = fs.existsSync(tracksFile) ? JSON.parse(fs.readFileSync(tracksFile, 'utf8')) : { spans: {} };
+  const TRACKS_VERSION = 3;
+  let saved = fs.existsSync(tracksFile) ? JSON.parse(fs.readFileSync(tracksFile, 'utf8')) : { spans: {} };
+  if (saved.version !== TRACKS_VERSION && fs.existsSync(path.join(here, 'cache', 'osm-rails.json'))) saved = { spans: {} };
+  saved.version = TRACKS_VERSION;
   const hav = (a, b) => { const R = 6371, t = Math.PI / 180, dl = (b[0] - a[0]) * t, dn = (b[1] - a[1]) * t; const h = Math.sin(dl / 2) ** 2 + Math.cos(a[0] * t) * Math.cos(b[0] * t) * Math.sin(dn / 2) ** 2; return 2 * R * Math.asin(Math.sqrt(h)); };
   // граф рельсов
   let G = null;
   if (fs.existsSync(railsFile)) {
     const d = JSON.parse(fs.readFileSync(railsFile, 'utf8'));
-    G = { id: new Map(), ll: [], adj: [] };
-    const nid = p => { const k = p.lat.toFixed(7) + ',' + p.lon.toFixed(7); let i = G.id.get(k); if (i == null) { i = G.ll.length; G.id.set(k, i); G.ll.push([p.lat, p.lon]); G.adj.push([]); } return i; };
+    G = { id: new Map(), ll: [], adj: [], main: [] };
+    const nid = p => { const k = p.lat.toFixed(7) + ',' + p.lon.toFixed(7); let i = G.id.get(k); if (i == null) { i = G.ll.length; G.id.set(k, i); G.ll.push([p.lat, p.lon]); G.adj.push([]); G.main.push(0); } return i; };
     for (const w of d.elements) {
       if (!w.geometry) continue;
       const slow = w.tags && (w.tags.service || /^(industrial|military|tourism)$/.test(w.tags.usage || '')) ? 4 : 1;
       for (let i = 1; i < w.geometry.length; i++) {
         const a = nid(w.geometry[i - 1]), b = nid(w.geometry[i]), l = hav(G.ll[a], G.ll[b]);
         G.adj[a].push([b, l * slow]); G.adj[b].push([a, l * slow]);
+        if (slow === 1) G.main[a] = G.main[b] = 1; // узел главного пути (не станционный/подъездной)
       }
     }
   }
-  const nearestNode = ll => { let bi = -1, bd = Infinity; for (let i = 0; i < G.ll.length; i++) { const d = Math.abs(G.ll[i][0] - ll[0]) + Math.abs(G.ll[i][1] - ll[1]) * 0.78; if (d < bd) { bd = d; bi = i; } } return bi; };
+  // станцию привязываем к главному пути, а не к станционным путям — иначе линия «проскакивает» станцию и возвращается
+  const nearestNode = ll => { let bi = -1, bd = Infinity; for (let i = 0; i < G.ll.length; i++) { if (!G.main[i]) continue; const d = Math.abs(G.ll[i][0] - ll[0]) + Math.abs(G.ll[i][1] - ll[1]) * 0.78; if (d < bd) { bd = d; bi = i; } } return bi; };
   function dijkstra(src, dst) {
     const dist = new Float64Array(G.ll.length).fill(Infinity), prev = new Int32Array(G.ll.length).fill(-1), heap = [[0, src]];
     dist[src] = 0;
@@ -381,10 +386,31 @@ const foreignStations = stations.filter(isForeign).map(s => { const w = s.branch
     return saved.spans[key] || null;
   };
   const llOf = s => geoOf(s);
+  const toLL = ([x, z]) => [PROJ.lat0 - z / PROJ.kmPerDegLat, PROJ.lon0 + x / PROJ.kmPerDegLon];
+  // путь от узла src до первого узла главного пути в радиусе 350 м от точки (с небольшим штрафом за удалённость)
+  function legTo(src, ll) {
+    const targets = new Map(); for (let i = 0; i < G.ll.length; i++) if (G.main[i]) { const d = hav(G.ll[i], ll); if (d < 0.35) targets.set(i, d * 3); }
+    if (!targets.size) targets.set(nearestNode(ll), 0);
+    const dist = new Float64Array(G.ll.length).fill(Infinity), prev = new Int32Array(G.ll.length).fill(-1), heap = [[0, src]];
+    dist[src] = 0; let best = Infinity, bestNode = -1;
+    const push = x => { heap.push(x); let i = heap.length - 1; while (i) { const p = (i - 1) >> 1; if (heap[p][0] <= heap[i][0]) break; [heap[p], heap[i]] = [heap[i], heap[p]]; i = p; } };
+    const pop = () => { const top = heap[0], last = heap.pop(); if (heap.length) { heap[0] = last; let i = 0; for (;;) { const l = 2 * i + 1, r = l + 1; let m = i; if (l < heap.length && heap[l][0] < heap[m][0]) m = l; if (r < heap.length && heap[r][0] < heap[m][0]) m = r; if (m === i) break; [heap[m], heap[i]] = [heap[i], heap[m]]; i = m; } } return top; };
+    while (heap.length) {
+      const [du, u] = pop(); if (du > dist[u]) continue; if (du >= best) break;
+      if (targets.has(u) && u !== src) { const c = du + targets.get(u); if (c < best) { best = c; bestNode = u; } }
+      for (const [v, l] of G.adj[u]) if (du + l < dist[v]) { dist[v] = du + l; prev[v] = u; push([du + l, v]); }
+    }
+    if (bestNode < 0) return null;
+    const out = []; for (let k = bestNode; k !== -1; k = prev[k]) out.push(k); return out.reverse();
+  }
+  const projectOn = (P, cum, [x, z]) => { let best = { d: Infinity }; for (let i = 1; i < P.length; i++) { const [ax, az] = P[i - 1], [bx, bz] = P[i], dx = bx - ax, dz = bz - az, ll = dx * dx + dz * dz; const t = ll ? Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / ll)) : 0; const px = ax + t * dx, pz = az + t * dz, d = Math.hypot(px - x, pz - z); if (d < best.d) best = { d, s: cum[i - 1] + t * Math.sqrt(ll), pt: [px, pz] }; } return best; };
   const xz = ([la, lo]) => geoProject(lo, la);
   const lenLL = pts => { let s = 0; for (let i = 1; i < pts.length; i++) s += hav(pts[i - 1], pts[i]); return s; };
+  const distToLine = (pts, [x, z]) => { let best = Infinity; for (let i = 1; i < pts.length; i++) { const [ax, az] = pts[i - 1], [bx, bz] = pts[i], dx = bx - ax, dz = bz - az, ll = dx * dx + dz * dz; const t = ll ? Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / ll)) : 0; best = Math.min(best, Math.hypot(ax + t * dx - x, az + t * dz - z)); } return best; };
+  // убираем «петли возврата»: путь ушёл вперёд и вернулся почти в ту же точку
+  const despike = r => { const out = r.slice(); for (let i = 0; i < out.length; i++) { for (let j = Math.min(out.length - 1, i + 400); j > i + 1; j--) { if (hav(out[i], out[j]) < 0.012 && lenLL(out.slice(i, j + 1)) > 0.05) { out.splice(i + 1, j - i - 1); break; } } } return out; };
 
-  const newTicks = { km: [], pk: [] }, report = [];
+  const newTicks = { km: [], pk: [] }, report = [], tickBranch = new Map();
   const realBranches = new Set();
   for (const ob of outBranches) {
     const b = byId[ob.id];
@@ -392,54 +418,70 @@ const foreignStations = stations.filter(isForeign).map(s => { const w = s.branch
     const own = stations.filter(s => s.branch === b && !isForeign(s)).sort((p, q) => p.atDraw - q.atDraw);
     const anchors = own.map(s => ({ s, ll: llOf(s), km: parseChain(s.chain) }));
     // ветка, которая начинается/кончается на станции другой ветки (Ёвон): добавляем её
-    if (b.from && !own.some(s => s.name === b.from)) { const st = byName(b.from); anchors.unshift({ s: st, ll: llOf(st), km: parseChain(st.chain) }); }
+    if (b.from && !own.some(s => s.name === b.from)) { const st = byName(b.from); anchors.unshift({ s: st, ll: llOf(st), km: parseChain(st.chain), shared: true }); }
     if (b.to && !own.some(s => s.name === b.to)) { const st = byName(b.to); anchors.push({ s: st, ll: llOf(st), km: parseChain(st.chain) }); }
     for (const a of b.attach) {
       const j = stations.find(s => (s.junction || []).includes(b.id) && s.branch !== b);
       if (j) { const A = { s: j, ll: llOf(j), km: [], junction: true }; a.end ? anchors.push(A) : anchors.unshift(A); }
     }
     if (anchors.some(a => !a.ll)) { report.push(ob.id + ': есть станция без координат — оставлен путь по чертежу'); continue; }
-    // маршруты между соседними опорными точками
-    const spans = [];
-    for (let i = 1; i < anchors.length; i++) {
-      const A = anchors[i - 1], B = anchors[i];
-      const r = route(ob.id + '|' + (A.s.name + ' ' + (A.s.chain || '')) + '|' + (B.s.name + ' ' + (B.s.chain || '')), A.ll, B.ll);
-      const straight = hav(A.ll, B.ll), L = r ? lenLL(r) : 0;
-      if (!r || L > straight * 3 + 2) { spans.length = 0; report.push(ob.id + ': нет реального пути ' + A.s.name + ' → ' + B.s.name + ' — оставлен путь по чертежу'); break; }
-      spans.push({ A, B, r, L });
+    // Прокладка всей ветки по рельсам: от опорной точки к следующей, каждый раз до первого входа в «район» станции
+    // (узлы главного пути в радиусе 350 м). Так линия не проскакивает станцию и не возвращается по соседнему пути.
+    const startLL = (E) => (E.junction || E.shared) && E.s.snap ? toLL(E.s.snap) : E.ll; // ответвление начинаем на пути основной линии
+    const key = 'v3|' + ob.id + '|' + anchors.map(a => a.s.name + ' ' + (a.s.chain || '')).join('|');
+    let ll = saved.spans[key];
+    if (!ll && G) {
+      let cur = nearestNode(startLL(anchors[0])); const nodes = [cur]; let bad = null;
+      for (let i = 1; i < anchors.length; i++) {
+        const E = anchors[i], leg = legTo(cur, startLL(E));
+        if (!leg) { bad = anchors[i - 1].s.name + ' → ' + E.s.name; break; }
+        nodes.push(...leg.slice(1)); cur = leg[leg.length - 1];
+      }
+      if (bad) report.push(ob.id + ': нет реального пути ' + bad + ' — оставлен путь по чертежу');
+      else saved.spans[key] = ll = nodes.map(i => [+G.ll[i][0].toFixed(6), +G.ll[i][1].toFixed(6)]);
     }
-    if (!spans.length) continue;
+    if (!ll) continue;
+    ll = despike(ll);
+    // общая с основной линией часть в начале/конце (у стрелки, у Ёвона) — отрезаем: ветка начинается там, где пути расходятся
+    let t0 = 0, t1 = 0;
+    for (const [E, atEnd] of [[anchors[0], false], [anchors[anchors.length - 1], true]]) if (E.junction || E.shared) {
+      const parent = outBranches.find(o => o.id === E.s.branch.id), seq = atEnd ? ll.slice().reverse() : ll;
+      let i = 0; while (i < seq.length - 2 && distToLine(parent.pts, xz(seq[i])) < 0.02) i++;
+      const gone = lenLL(seq.slice(0, Math.max(0, i - 1) + 1)), cut = seq.slice(Math.max(0, i - 1));
+      if (atEnd) { t1 = gone; ll = cut.reverse(); } else { t0 = gone; ll = cut; }
+    }
     realBranches.add(ob.id);
-    // геометрия ветки
-    const ll = []; for (const sp of spans) for (const p of (ll.length ? sp.r.slice(1) : sp.r)) ll.push(p);
-    ob.pts = ll.map(p => xz(p).map(R3));
+    const P = ll.map(xz); ob.pts = P.map(p => p.map(R3));
+    const cum = [0]; for (let i = 1; i < P.length; i++) cum.push(cum[i - 1] + Math.hypot(P[i][0] - P[i - 1][0], P[i][1] - P[i - 1][1]));
+    const at = s => { let i = 1; while (i < cum.length - 1 && cum[i] < s) i++; const t = (s - cum[i - 1]) / (cum[i] - cum[i - 1] || 1); return [P[i - 1][0] + t * (P[i][0] - P[i - 1][0]), P[i - 1][1] + t * (P[i][1] - P[i - 1][1])]; };
+    // станции — проекция на проложенный путь
+    for (const a of anchors) { const pr = projectOn(P, cum, xz(a.ll)); a.arc = pr.s; a.pt = pr.pt; }
+    for (let i = 1; i < anchors.length; i++) if (anchors[i].arc < anchors[i - 1].arc) report.push('  ! порядок станций нарушен: ' + anchors[i - 1].s.name + ' / ' + anchors[i].s.name);
+    for (const a of anchors) if (a.s.branch === b && !a.junction) a.s.snap = [R3(a.pt[0]), R3(a.pt[1])];
     // километраж каждого отрезка: пара значений КМ, лучше всего согласующаяся с реальной длиной
     const dir = b.chainDir;
     let prevEnd = null;
-    for (const sp of spans) {
+    for (let i = 1; i < anchors.length; i++) {
+      const A = anchors[i - 1], B = anchors[i], s0 = A.arc, s1 = B.arc, L = s1 - s0;
+      const e0 = i === 1 ? t0 : 0, e1 = i === anchors.length - 1 ? t1 : 0, LF = L + e0 + e1;
       let kA = null, kB = null, best = Infinity;
-      const As = sp.A.junction ? [] : sp.A.km, Bs = sp.B.km;
-      for (const x of As) for (const y of Bs) { const dk = Math.abs(y - x), q = Math.abs(dk - sp.L); if (dk > sp.L * 0.7 && dk < sp.L * 1.4 && q < best) { best = q; kA = x; kB = y; } }
-      if (kA == null && Bs.length) { kB = Bs.reduce((m, y) => (prevEnd != null && Math.abs(y - prevEnd) < Math.abs(m - prevEnd) ? y : m), Bs[0]); kA = kB - dir * sp.L; }
-      if (kA == null && As.length) { kA = As[0]; kB = kA + dir * sp.L; }
-      if (kA == null) { kA = prevEnd ?? 0; kB = kA + dir * sp.L; }
-      prevEnd = kB; sp.kA = kA; sp.kB = kB;
-      report.push('  ' + (sp.A.s.name || '?').padEnd(14) + '→ ' + (sp.B.s.name || '?').padEnd(14) + 'путь ' + sp.L.toFixed(1).padStart(5) + ' км | по КМ ' + Math.abs(kB - kA).toFixed(1).padStart(5) + ' км');
+      const As = A.junction ? [] : A.km, Bs = B.junction ? [] : B.km;
+      for (const x of As) for (const y of Bs) { const dk = Math.abs(y - x), q = Math.abs(dk - LF); if (dk > LF * 0.7 && dk < LF * 1.4 && q < best) { best = q; kA = x; kB = y; } }
+      if (kA == null && Bs.length) { kB = Bs.reduce((m, y) => (prevEnd != null && Math.abs(y - prevEnd) < Math.abs(m - prevEnd) ? y : m), Bs[0]); kA = kB - dir * LF; }
+      if (kA == null && As.length) { kA = As.reduce((m, x) => (prevEnd != null && Math.abs(x - prevEnd) < Math.abs(m - prevEnd) ? x : m), As[0]); kB = kA + dir * LF; }
+      if (kA == null) { kA = prevEnd ?? 0; kB = kA + dir * LF; }
+      const kmSpan = Math.abs(kB - kA);
+      { const k0 = kA, k1 = kB; kA = k0 + (k1 - k0) * (e0 / LF); kB = k1 - (k1 - k0) * (e1 / LF); } // учёт отрезанной общей части
+      prevEnd = kB;
+      report.push('  ' + (A.s.name || '?').padEnd(14) + '→ ' + (B.s.name || '?').padEnd(14) + 'путь ' + LF.toFixed(1).padStart(5) + ' км | по КМ ' + kmSpan.toFixed(1).padStart(5) + ' км');
       // КМ и ПК через каждые 100 м, равномерно по реальной длине отрезка
-      const P = sp.r.map(xz), cum = [0];
-      for (let i = 1; i < P.length; i++) cum.push(cum[i - 1] + Math.hypot(P[i][0] - P[i - 1][0], P[i][1] - P[i - 1][1]));
-      const Lx = cum[cum.length - 1];
-      const at = s => { let i = 1; while (i < cum.length - 1 && cum[i] < s) i++; const t = (s - cum[i - 1]) / (cum[i] - cum[i - 1] || 1); return [P[i - 1][0] + t * (P[i][0] - P[i - 1][0]), P[i - 1][1] + t * (P[i][1] - P[i - 1][1])]; };
       const lo = Math.min(kA, kB), hi = Math.max(kA, kB);
       for (let k = Math.floor(lo * 10 + 1e-6) + 1; k / 10 < hi - 1e-6; k++) {
-        const c = k / 10, s = ((c - kA) / (kB - kA)) * Lx;
-        const [x, z] = at(s), [x1, z1] = at(Math.max(0, s - 0.03)), [x2, z2] = at(Math.min(Lx, s + 0.03));
-        const ang = Math.atan2(z2 - z1, x2 - x1) + Math.PI / 2, n = ((k % 10) + 10) % 10;
-        const t = [R3(x), R3(z), +ang.toFixed(3), b.section, 0, n];
-        (n === 0 ? newTicks.km : newTicks.pk).push(t);
+        const c = k / 10, s = s0 + ((c - kA) / (kB - kA)) * L;
+        const [x, z] = at(s), [x1, z1] = at(Math.max(0, s - 0.03)), [x2, z2] = at(Math.min(cum[cum.length - 1], s + 0.03));
+        const n = ((k % 10) + 10) % 10, t = [R3(x), R3(z), +(Math.atan2(z2 - z1, x2 - x1) + Math.PI / 2).toFixed(3), b.section, 0, n];
+        (n === 0 ? newTicks.km : newTicks.pk).push(t); tickBranch.set(t, ob.id);
       }
-      // станции встают на рельсы (ближайший узел пути)
-      for (const e of [sp.A, sp.B]) if (!e.junction) { const [x, z] = xz(e === sp.A ? sp.r[0] : sp.r[sp.r.length - 1]); e.s.snap = [R3(x), R3(z)]; }
     }
   }
   ticks.km = newTicks.km; ticks.pk = newTicks.pk;
@@ -450,6 +492,8 @@ const foreignStations = stations.filter(isForeign).map(s => { const w = s.branch
     for (const a of b.attach) { const j = stations.find(s => (s.junction || []).includes(b.id) && s.branch !== b); if (j && j.snap) a.end ? ob.pts.push(j.snap) : ob.pts.unshift(j.snap); }
     let P = ob.pts.map(p => [p[0], p[1]]);
     for (let it = 0; it < 3; it++) { const Q = [P[0]]; for (let i = 1; i < P.length; i++) { const [a, c] = [P[i - 1], P[i]]; Q.push([0.75 * a[0] + 0.25 * c[0], 0.75 * a[1] + 0.25 * c[1]], [0.25 * a[0] + 0.75 * c[0], 0.25 * a[1] + 0.75 * c[1]]); } Q.push(P[P.length - 1]); P = Q; }
+    for (const a of b.attach) { const j = stations.find(s => (s.junction || []).includes(b.id) && s.branch !== b); const parent = j && outBranches.find(o => o.id === j.branch.id);
+      if (parent) { const seq = a.end ? P.slice().reverse() : P; let i = 0; while (i < seq.length - 2 && distToLine(parent.pts, seq[i]) < 0.02) i++; const cut = seq.slice(Math.max(0, i - 1)); P = a.end ? cut.reverse() : cut; } }
     ob.pts = P.map(p => [R3(p[0]), R3(p[1])]);
     const cum = [0]; for (let i = 1; i < P.length; i++) cum.push(cum[i - 1] + Math.hypot(P[i][0] - P[i - 1][0], P[i][1] - P[i - 1][1]));
     const L = cum[cum.length - 1];
@@ -461,7 +505,7 @@ const foreignStations = stations.filter(isForeign).map(s => { const w = s.branch
       const c = k / 10, s = ref.arc + (c - ref.k) / b.chainDir;
       const [x, z] = at(s), [x1, z1] = at(Math.max(0, s - 0.03)), [x2, z2] = at(Math.min(L, s + 0.03));
       const n = ((k % 10) + 10) % 10, t = [R3(x), R3(z), +(Math.atan2(z2 - z1, x2 - x1) + Math.PI / 2).toFixed(3), b.section, 0, n];
-      (n === 0 ? ticks.km : ticks.pk).push(t);
+      (n === 0 ? ticks.km : ticks.pk).push(t); tickBranch.set(t, ob.id);
     }
     report.push(ob.id + ': по чертежу (сглажено), КМ ' + lo.toFixed(1) + '…' + hi.toFixed(1));
   }
@@ -483,6 +527,28 @@ const foreignStations = stations.filter(isForeign).map(s => { const w = s.branch
   for (const fsn of foreignStations) { const c = GEO.coords[fsn.name]; if (c) { const [x, z] = geoProject(c[1], c[0]); fsn.x = R3(x); fsn.z = R3(z); } }
   saved.source = 'OpenStreetMap (© участники OpenStreetMap, ODbL): маршруты по рельсам между соседними станциями';
   fs.writeFileSync(tracksFile, JSON.stringify(saved));
+  // у стрелки ответвление первые сотни метров идёт вплотную к основному пути: его штрихи там не ставим
+  { const child = new Set(outBranches.filter(o => byId[o.id].attach.length || byId[o.id].from).map(o => o.id)); let dropped = 0;
+    for (const k of ['km', 'pk']) ticks[k] = ticks[k].filter(t => { const id = tickBranch.get(t); if (!child.has(id)) return true;
+      const d = Math.min(...outBranches.filter(o => o.id !== id).map(o => distToLine(o.pts, [t[0], t[1]])));
+      if (d < 0.07) { dropped++; return false; }
+      if (d < 0.3) t[4] = 2; // ветка идёт рядом с другой линией: штрих оставляем, подпись ПК не показываем (иначе подписи слипаются)
+      return true; });
+    report.push('у стрелок убрано штрихов ответвлений: ' + dropped);
+    // у самой станции (220 м) подпись ПК не показываем — там подпись станции
+    const st = stations.filter(x => x.snap).map(x => x.snap); let hid = 0;
+    for (const t of ticks.pk) if (t[4] !== 2 && st.some(p => Math.hypot(p[0] - t[0], p[1] - t[1]) < 0.22)) { t[4] = 2; hid++; }
+    report.push('подписей ПК у станций скрыто: ' + hid); }
+  // проверка: штрихи разных линий не должны лежать друг на друге, линии не должны идти одна по другой
+  { const all = ticks.km.concat(ticks.pk).map((t, i) => ({ t, i })), cell = new Map(), key = (x, z) => Math.floor(x / 0.05) + ',' + Math.floor(z / 0.05);
+    let clash = 0; const where = new Set();
+    for (const a of all) { const [x, z] = a.t; for (let dx = -1; dx <= 1; dx++) for (let dz = -1; dz <= 1; dz++) for (const o of cell.get((Math.floor(x / 0.05) + dx) + ',' + (Math.floor(z / 0.05) + dz)) || []) if (Math.hypot(o.t[0] - x, o.t[1] - z) < 0.05) { clash++; where.add(x.toFixed(0) + ',' + z.toFixed(0)); }
+      const k = key(x, z); if (!cell.has(k)) cell.set(k, []); cell.get(k).push(a); }
+    let overlapKm = 0; const pairs = new Set();
+    for (const A of outBranches) for (let i = 1; i < A.pts.length; i++) { const m = [(A.pts[i - 1][0] + A.pts[i][0]) / 2, (A.pts[i - 1][1] + A.pts[i][1]) / 2], seg = Math.hypot(A.pts[i][0] - A.pts[i - 1][0], A.pts[i][1] - A.pts[i - 1][1]);
+      for (const B of outBranches) if (B !== A && distToLine(B.pts, m) < 0.015) { overlapKm += seg; pairs.add([A.id, B.id].sort().join(' / ')); } }
+    report.push('проверка: штрихов ближе 50 м друг к другу — ' + clash + (clash ? ' (около ' + [...where].slice(0, 6).join('; ') + ')' : '') + '; линии идут одна по другой — ' + (overlapKm / 2).toFixed(2) + ' км' + (pairs.size ? ' (' + [...pairs].join(', ') + ')' : ''));
+  }
   console.log('Реальная геометрия путей:'); for (const r of report) console.log(' ', r);
 })();
 

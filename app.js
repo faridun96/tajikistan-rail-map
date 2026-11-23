@@ -303,7 +303,7 @@ function buildTicks(list, widthPx, len, opacity) {
   lineMats.push(mat);
   const cols = new Float32Array(list.length * 6), c = new THREE.Color();
   const calc = new THREE.Color('#ffc861'); // отметки, рассчитанные по километражу (на чертеже их нет)
-  list.forEach((t, i) => { if (t[4]) c.copy(calc); else c.copy(sectionById[t[3]].col).lerp(new THREE.Color(1, 1, 1), 0.55); cols.set([c.r, c.g, c.b, c.r, c.g, c.b], i * 6); });
+  list.forEach((t, i) => { if (t[4] === 1) c.copy(calc); else c.copy(sectionById[t[3]].col).lerp(new THREE.Color(1, 1, 1), 0.55); cols.set([c.r, c.g, c.b, c.r, c.g, c.b], i * 6); });
   const mesh = new LineSegments2(geo, mat);
   mesh.renderOrder = 7; mesh.frustumCulled = false; mesh.userData = { base: opacity, list, len, cols };
   scene.add(mesh); return mesh;
@@ -326,7 +326,7 @@ const pkLabels = (() => {
   const geo = new THREE.BufferGeometry();
   const num = new Float32Array(n), col = new Float32Array(n * 3);
   const cBase = new THREE.Color('#cfd8e8').multiplyScalar(0.8), cCalc = new THREE.Color('#ffc861').multiplyScalar(0.85);
-  list.forEach((t, i) => { num[i] = t[5] || 0; const c = t[4] ? cCalc : cBase; col.set([c.r, c.g, c.b], i * 3); });
+  list.forEach((t, i) => { num[i] = t[4] === 2 ? 0 : t[5] || 0; const c = t[4] === 1 ? cCalc : cBase; /* t[4] = 2 — подпись скрыта */ col.set([c.r, c.g, c.b], i * 3); });
   geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(n * 3), 3));
   geo.setAttribute('aNum', new THREE.BufferAttribute(num, 1));
   geo.setAttribute('aColor', new THREE.BufferAttribute(col, 3));
