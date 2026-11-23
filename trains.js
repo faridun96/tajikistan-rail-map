@@ -1,4 +1,4 @@
-// 3D-поезда: тепловоз и вагоны в реальных размерах, едут по рельсам.
+// 3D-поезда: тепловоз и вагоны в реальных размерах, окрашены в цвета флага Таджикистана, едут по рельсам.
 // Модели собраны из простых форм (без внешних файлов), каждый тип вагона — один InstancedMesh.
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
@@ -27,58 +27,100 @@ function bogie(x, axles = 2) {
 }
 function underframe(L) { return [box(L, 0.36, 2.95, 0, 1.24, 0, '#2c2f34'), box(0.5, 0.25, 0.4, L / 2 + 0.2, 1.1, 0, '#1b1d20'), box(0.5, 0.25, 0.4, -L / 2 - 0.2, 1.1, 0, '#1b1d20')]; }
 
+// ---------- окраска по флагу Таджикистана: красная / белая / зелёная полосы (2:3:2), золотая корона и 7 звёзд ----------
+const RED = '#c8102e', WHITE = '#f2f2ef', GREEN = '#0b7a3e', GOLD = '#f8c300';
+// кузов в цветах флага: снизу зелёная, посередине белая, сверху красная
+function flag(l, w, y0, y1, x = 0) {
+  const h = y1 - y0, g = (h * 2) / 7, m = (h * 3) / 7;
+  return [box(l, g, w, x, y0 + g / 2, 0, GREEN), box(l, m, w, x, y0 + g + m / 2, 0, WHITE), box(l, g, w, x, y1 - g / 2, 0, RED)];
+}
+// цилиндр (цистерна) в цветах флага — по высоте
+function flagCylX(r, l, x, y, z) {
+  const geo = new THREE.CylinderGeometry(r, r, l, 72); geo.rotateZ(Math.PI / 2); geo.translate(x, y, z);
+  const pos = geo.attributes.position, a = new Float32Array(pos.count * 3), cr = new THREE.Color(RED), cw = new THREE.Color(WHITE), cg = new THREE.Color(GREEN), lim = (r * 3) / 7;
+  for (let i = 0; i < pos.count; i++) { const dy = pos.getY(i) - y, c = dy > lim ? cr : dy < -lim ? cg : cw; a.set([c.r, c.g, c.b], i * 3); }
+  geo.setAttribute('color', new THREE.BufferAttribute(a, 3));
+  return geo.toNonIndexed();
+}
+// плоская деталь из контура (корона, звезда) на борту вагона
+function flat(shape, x, y, side, color, zs) {
+  const g = new THREE.ExtrudeGeometry(shape, { depth: 0.02, bevelEnabled: false });
+  if (side < 0) g.rotateY(Math.PI);
+  return paint(g, color, x, y, side * zs);
+}
+function star(r) {
+  const s = new THREE.Shape();
+  for (let i = 0; i < 10; i++) { const a = Math.PI / 2 + (i * Math.PI) / 5, rr = i % 2 ? r * 0.42 : r; i ? s.lineTo(Math.cos(a) * rr, Math.sin(a) * rr) : s.moveTo(Math.cos(a) * rr, Math.sin(a) * rr); }
+  return s;
+}
+const CROWN = (() => {
+  const s = new THREE.Shape(), P = [[-0.42, 0], [0.42, 0], [0.42, 0.2], [0.3, 0.38], [0.18, 0.22], [0, 0.42], [-0.18, 0.22], [-0.3, 0.38], [-0.42, 0.2]];
+  P.forEach(([x, y], i) => (i ? s.lineTo(x, y) : s.moveTo(x, y)));
+  return s;
+})();
+// увеличить деталь в k раз по X/Y (z — у борта — не трогаем) и поставить в точку (x, y)
+function scaled(g, k, x, y) { g.scale(k, k, 1); g.translate(x, y, 0); return g; }
+// герб флага: корона и дуга из семи звёзд над ней (на обоих бортах)
+function emblem(x, y, zs, k = 1.45) { // zs — половина ширины кузова (герб чуть снаружи борта), k — размер
+  const parts = [];
+  for (const side of [1, -1]) {
+    // при взгляде с борта z<0 ось X идёт в другую сторону — центр тот же, фигуры симметричны
+    parts.push(scaled(flat(CROWN, 0, 0, side, GOLD, zs), k, x, y));
+    for (let i = 0; i < 7; i++) { const a = Math.PI * (0.86 - (i * 0.72) / 6); parts.push(scaled(flat(star(0.075), Math.cos(a) * 0.55, 0.12 + Math.sin(a) * 0.55, side, GOLD, zs), k, x, y)); }
+  }
+  return parts;
+}
+
 // Тепловоз (секция): кабина спереди (+X), длина ~18 м
 function locomotive() {
   const L = 17.5, p = [...underframe(L), ...bogie(-5.6, 3), ...bogie(5.6, 3)];
   p.push(box(7, 0.9, 2.2, 0, 0.95, 0, '#1e2024'));                     // топливный бак
-  p.push(box(15.9, 2.85, 3.05, -0.2, 2.85, 0, '#2f6b45'));             // кузов
-  p.push(box(15.92, 0.26, 3.07, -0.2, 2.0, 0, '#d9b44a'));             // жёлтая полоса
-  p.push(box(15.92, 0.1, 3.07, -0.2, 2.4, 0, '#b8352c'));              // красная полоса
-  p.push(box(2.2, 0.9, 3.0, 6.95, 3.95, 0, '#2f6b45'));                // кабина (выше кузова)
+  p.push(...flag(15.9, 3.05, 1.425, 4.275, -0.2));                      // кузов в цветах флага
+  p.push(box(2.2, 0.9, 3.0, 6.95, 3.95, 0, RED));                       // кабина (выше кузова) — красная, как верх флага
   p.push(box(0.06, 0.8, 2.5, 8.06, 3.75, 0, GLASS));                   // лобовое стекло
   for (const z of [-1.54, 1.54]) p.push(box(1.3, 0.62, 0.03, 7.0, 3.75, z, GLASS)); // боковые окна кабины
-  for (const x of [-6, -3.6, -1.2, 1.2, 3.6]) for (const z of [-1.54, 1.54]) p.push(box(1.6, 0.45, 0.03, x, 3.55, z, '#264f37')); // жалюзи
+  for (const x of [-6, -3.6, 1.6, 4.0]) for (const z of [-1.54, 1.54]) p.push(box(1.6, 0.4, 0.03, x, 3.85, z, '#8f0a1f')); // жалюзи в красной полосе
+  p.push(...emblem(-1.0, 2.36, 1.535));                                        // корона и 7 звёзд в белой полосе
   p.push(box(13.4, 0.35, 2.5, -1.4, 4.45, 0, '#7b8590'));              // крыша
   for (const x of [-6.2, -4.3]) p.push(cylY(0.62, 0.25, x, 4.72, 0, '#1b1d20'));   // вентиляторы
   p.push(cylY(0.22, 0.6, -2.4, 4.85, 0, '#1b1d20'));                   // выхлоп
   p.push(box(0.4, 0.3, 2.6, 8.15, 1.45, 0, '#1b1d20'));                // буфер/путеочиститель
-  return { geo: mergeGeometries(p), length: L, bogies: 5.6, head: new THREE.Vector3(8.12, 4.2, 0) };
+  return { geo: merge(p), length: L, bogies: 5.6, head: new THREE.Vector3(8.12, 4.2, 0) };
 }
 // Пассажирский вагон ~24,5 м
 function passenger() {
   const L = 24.5, p = [...underframe(L), ...bogie(-8.8), ...bogie(8.8)];
-  p.push(box(23.8, 2.9, 3.05, 0, 2.75, 0, '#22627a'));                 // кузов
-  p.push(box(21.4, 0.8, 3.07, 0, 3.15, 0, '#141b23'));                 // полоса окон
-  p.push(box(23.82, 0.12, 3.07, 0, 2.55, 0, '#e8e3d6'));               // светлая полоса
-  for (const x of [-11.2, 11.2]) for (const z of [-1.54, 1.54]) p.push(box(0.9, 2.0, 0.03, x, 2.6, z, '#173f4f')); // двери
+  p.push(...flag(23.8, 3.05, 1.3, 4.2));                                // кузов в цветах флага
+  p.push(box(21.4, 0.62, 3.07, 0, 3.0, 0, '#141b23'));                 // полоса окон (в белой полосе)
+  for (const x of [-11.35, 11.35]) for (const z of [-1.54, 1.54]) p.push(box(0.75, 0.55, 0.03, x, 3.05, z, '#141b23')); // окна дверей
   p.push(cylX(1.52, 23.8, 0, 3.95, 0, '#9aa3ad', 20, 0.42));          // крыша-арка
-  return { geo: mergeGeometries(p), length: L, bogies: 8.8 };
+  return { geo: merge(p), length: L, bogies: 8.8 };
 }
 // Крытый вагон ~15 м
 function boxcar() {
   const L = 14.7, p = [...underframe(L), ...bogie(-5), ...bogie(5)];
-  p.push(box(13.9, 3.0, 3.1, 0, 2.95, 0, '#7a3b1f'));
-  for (let x = -6.3; x <= 6.3; x += 1.4) for (const z of [-1.56, 1.56]) p.push(box(0.12, 2.9, 0.04, x, 2.95, z, '#62301a')); // рёбра
-  for (const z of [-1.57, 1.57]) p.push(box(2.9, 2.5, 0.04, 0, 2.85, z, '#5a2a14')); // двери
+  p.push(...flag(13.9, 3.1, 1.45, 4.45));
+  for (const z of [-1.565, 1.565]) for (const x of [-1.5, 1.5]) p.push(box(0.1, 2.6, 0.03, x, 2.85, z, '#3a3d42')); // края двери
+  p.push(...emblem(-4.2, 2.5, 1.56));
   p.push(box(14.0, 0.18, 3.16, 0, 4.52, 0, '#5d5f63'));
-  return { geo: mergeGeometries(p), length: L, bogies: 5 };
+  return { geo: merge(p), length: L, bogies: 5 };
 }
 // Цистерна ~12 м
 function tank() {
   const L = 12.0, p = [...underframe(L), ...bogie(-3.9), ...bogie(3.9)];
-  p.push(cylX(1.45, 10.6, 0, 3.0, 0, '#23262b', 24));
-  p.push(cylY(0.5, 0.55, 0, 4.6, 0, '#23262b'));
-  p.push(box(10.62, 0.12, 0.05, 0, 3.0, 1.46, '#c9a227'));             // полоса на боку
-  return { geo: mergeGeometries(p), length: L, bogies: 3.9 };
+  p.push(flagCylX(1.45, 10.6, 0, 3.0, 0));                              // котёл в цветах флага
+  p.push(cylY(0.5, 0.55, 0, 4.6, 0, RED));                              // горловина
+  return { geo: merge(p), length: L, bogies: 3.9 };
 }
 // Полувагон с углём ~14 м
 function gondola() {
   const L = 13.9, p = [...underframe(L), ...bogie(-4.4), ...bogie(4.4)];
-  p.push(box(13.3, 2.0, 3.1, 0, 2.45, 0, '#4f3527'));
-  for (let x = -6; x <= 6; x += 1.5) for (const z of [-1.56, 1.56]) p.push(box(0.14, 2.0, 0.04, x, 2.45, z, '#3c271c'));
+  p.push(...flag(13.3, 3.1, 1.45, 3.45));
   p.push(box(12.9, 0.3, 2.9, 0, 3.4, 0, '#141414'));                  // уголь
-  return { geo: mergeGeometries(p), length: L, bogies: 4.4 };
+  return { geo: merge(p), length: L, bogies: 4.4 };
 }
+// все детали — к одному виду (без индексов), иначе их нельзя склеить с выдавленными фигурами
+const merge = (parts) => mergeGeometries(parts.map((g) => (g.index ? g.toNonIndexed() : g)));
 
 // детерминированный «случай», чтобы составы были одинаковыми при каждом открытии
 function rng(seed) { return () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; }; }
