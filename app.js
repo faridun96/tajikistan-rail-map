@@ -693,7 +693,7 @@ function flyTo(target, dist, polar = 0.85, az = currentAzimuth()) {
 function fitBox(box, polar = 0.7) {
   const c = box.getCenter(new THREE.Vector3()), size = box.getSize(new THREE.Vector3());
   const fov = THREE.MathUtils.degToRad(camera.fov);
-  const side = innerWidth > 760 ? 360 : 0;
+  const side = innerWidth > 760 && !uiHidden() ? 360 : 0; // слева панель меню (если не скрыта)
   const effAspect = (innerWidth - side) / innerHeight;
   const needH = Math.max(size.z * 1.05, (size.x * 1.05) / effAspect) + 10;
   const dist = ((needH / 2) / Math.tan(fov / 2)) * 1.08;
@@ -808,6 +808,19 @@ function applyTheme(name) {
   pkLabels.colorize(light); pkLabels.mat.uniforms.uStroke.value.set(light ? 0xf4f6f8 : 0x04070d);
 }
 $('#themeBtn').addEventListener('click', () => applyTheme(theme === 'light' ? 'dark' : 'light'));
+
+// ---------- меню: скрыть / показать (кнопка у панели или клавиша M), чтобы не мешало смотреть карту ----------
+let uiRects = [], uiRectsAt = -1e9; // прямоугольники панелей для раскладки подписей (кэш)
+const uiHidden = () => document.body.classList.contains('ui-hidden');
+function setUiHidden(h) {
+  document.body.classList.toggle('ui-hidden', h);
+  const tip = h ? 'Показать меню (M)' : 'Скрыть меню (M)', b = $('#uiBtn');
+  b.title = tip; b.setAttribute('aria-label', tip.replace(' (M)', ''));
+  try { localStorage.setItem('rail-ui', h ? 'hidden' : 'shown'); } catch { /* приватный режим */ }
+  uiRectsAt = -1e9; // подписи станций снова могут занять место панелей
+}
+$('#uiBtn').addEventListener('click', () => setUiHidden(!uiHidden()));
+try { setUiHidden(localStorage.getItem('rail-ui') === 'hidden'); } catch { setUiHidden(false); }
 applyTheme(document.documentElement.dataset.theme);
 document.querySelectorAll('[data-view]').forEach((b) => b.addEventListener('click', () => {
   const v = b.dataset.view, d = controls.getDistance();
@@ -825,6 +838,7 @@ addEventListener('keydown', (e) => {
   if (e.target === search) return;
   if (e.key === 'Escape') selectStation(null);
   if (e.key === '/') { e.preventDefault(); search.focus(); }
+  if (e.code === 'KeyM' && !e.ctrlKey && !e.metaKey && !e.altKey) setUiHidden(!uiHidden());
 });
 
 // ============================================================
@@ -832,7 +846,6 @@ addEventListener('keydown', (e) => {
 // ============================================================
 let markerSc = 1;
 const SIDES = ['r', 'l', 't', 'b'], LABEL_HOLD = 400; // мс
-let uiRects = [], uiRectsAt = -1e9;
 const labelOrder = DATA.stations.slice().sort((a, b) => b.prio - a.prio);
 function layoutLabels(dist) {
   const W = innerWidth, H = innerHeight, rects = [];
@@ -850,7 +863,7 @@ function layoutLabels(dist) {
   if (now - uiRectsAt > 250) {
     uiRectsAt = now; uiRects = [];
     for (const el of [$('#card'), $('.title-card'), $('#legend'), $('#toolbar')]) {
-      if (!el || el.hidden || el.getClientRects().length === 0) continue;
+      if (!el || el.hidden || el.getClientRects().length === 0 || (uiHidden() && el.id !== 'card')) continue;
       const r = el.getBoundingClientRect(); uiRects.push({ x: r.left, y: r.top, w: r.width, h: r.height });
     }
   }
@@ -929,6 +942,7 @@ function applyHash() {
   const st = h.get('s') && DATA.stations.find((x) => norm(x.title) === norm(h.get('s')));
   const sec = h.get('l') && sectionById[h.get('l')];
   if (h.get('theme')) applyTheme(h.get('theme'));
+  if (h.get('menu')) setUiHidden(h.get('menu') === '0');
   if (st) { selectStation(st, true); if (h.get('d')) flyTo(st.pos, +h.get('d'), h.get('top') ? 0.001 : 0.85); }
   else if (sec) focusSection(sec);
   else if (h.get('v') === 'country') document.querySelector('[data-view=country]').click();

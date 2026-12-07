@@ -201,6 +201,26 @@ h1 { margin: 4px 0 10px; font-size: 20px; line-height: 1.2; font-weight: 800; le
 .credits { position: fixed; z-index: 3; right: 18px; bottom: 66px; font-size: 10.5px; color: var(--faint); text-shadow: 0 1px 3px var(--halo); pointer-events: none; }
 @media (max-width: 760px) { .credits { display: none; } }
 
+/* ---------- Скрыть / показать меню ---------- */
+.ui-btn { top: 16px; left: 354px; width: 38px; height: 38px; padding: 0; display: grid; place-items: center; cursor: pointer; color: var(--muted); border-radius: 11px; transition: left .35s ease, color .15s; }
+.ui-btn:hover { color: var(--text); }
+.ui-btn svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
+.ui-btn .i-show { display: none; }
+body.ui-hidden .ui-btn .i-hide { display: none; }
+body.ui-hidden .ui-btn .i-show { display: block; }
+.left-col, .toolbar, .hud, .credits, .legend-toggle { transition: transform .35s ease, opacity .35s ease, left .35s ease; }
+body.ui-hidden .left-col { transform: translateX(calc(-100% - 30px)); opacity: 0; }
+body.ui-hidden .left-col > * { pointer-events: none; }
+body.ui-hidden .toolbar { transform: translateY(calc(100% + 30px)); opacity: 0; pointer-events: none; }
+body.ui-hidden .hint, body.ui-hidden .credits, body.ui-hidden .legend-toggle { opacity: 0; pointer-events: none; }
+body.ui-hidden .ui-btn { left: 16px; }
+body.ui-hidden .hud { left: 18px; }
+@media (max-width: 760px) {
+  .left-col { right: 58px; }
+  .ui-btn, body.ui-hidden .ui-btn { left: auto; right: 12px; top: 12px; }
+  body.ui-hidden .hud { left: auto; }
+}
+
 .k-calc { width: 3px !important; height: 12px !important; border-radius: 1px !important; background: #ffc861; margin: 0 6px 0 5px; }
 .geo-label.calc { color: var(--calc); }
 
