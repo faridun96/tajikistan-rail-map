@@ -170,6 +170,7 @@ export function createTrains(scene, branches, pointAt) {
   const m4 = new THREE.Matrix4(), p1 = new THREE.Vector3(), p2 = new THREE.Vector3(), fwd = new THREE.Vector3(), up = new THREE.Vector3(), side = new THREE.Vector3(), ctr = new THREE.Vector3(), WUP = new THREE.Vector3(0, 1, 0);
   const sc = new THREE.Vector3(KM, KM, KM), q = new THREE.Quaternion(), basis = new THREE.Matrix4(), lampLocal = new THREE.Vector3();
   let simTime = 0;
+  const ZERO = new THREE.Vector3();
 
   function place(path, arcC, bog, dir) {
     pointAt(path, arcC + dir * bog, p1); pointAt(path, arcC - dir * bog, p2);
@@ -183,9 +184,15 @@ export function createTrains(scene, branches, pointAt) {
 
   return {
     trains,
-    /** dt — секунды реального времени, rate — во сколько раз ускорено время */
-    update(dt, rate) {
+    /**
+     * dt — секунды реального времени, rate — во сколько раз ускорено время,
+     * origin — точка рядом с камерой: матрицы вагонов хранятся относительно неё. Координаты карты — сотни км,
+     * а детали — сантиметры; в float32 видеокарты это давало дрожание моделей вблизи.
+     */
+    update(dt, rate, origin = ZERO) {
       simTime += dt * rate;
+      for (const k in meshes) meshes[k].position.copy(origin);
+      lamps.position.copy(origin);
       const idx = {};
       trains.forEach((t, ti) => {
         const P = t.b.path, R = Math.max(0.05, P.total - t.length);
@@ -197,8 +204,10 @@ export function createTrains(scene, branches, pointAt) {
           const arcC = head - dir * t.offs[k];
           const mm = place(P, arcC, T[c].bogies * KM, dir);
           const i = (idx[c] = (idx[c] || 0) + 1) - 1;
+          if (k === 0) { lampLocal.copy(T.loco.head).applyMatrix4(mm); t.pos = (t.pos || new THREE.Vector3()).copy(lampLocal); t.fwd = (t.fwd || new THREE.Vector3()).copy(fwd); }
+          mm.elements[12] -= origin.x; mm.elements[13] -= origin.y; mm.elements[14] -= origin.z;
           meshes[c].setMatrixAt(i, mm);
-          if (k === 0) { lampLocal.copy(T.loco.head).applyMatrix4(mm); m4.makeTranslation(lampLocal.x, lampLocal.y, lampLocal.z); m4.scale(sc); lamps.setMatrixAt(ti, m4); t.pos = (t.pos || new THREE.Vector3()).copy(lampLocal); t.fwd = (t.fwd || new THREE.Vector3()).copy(fwd); }
+          if (k === 0) { lampLocal.sub(origin); m4.makeTranslation(lampLocal.x, lampLocal.y, lampLocal.z); m4.scale(sc); lamps.setMatrixAt(ti, m4); }
         });
       });
       for (const k in meshes) meshes[k].instanceMatrix.needsUpdate = true;

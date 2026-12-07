@@ -9,6 +9,10 @@
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
   <link rel="icon" href="data:," />
   <link rel="stylesheet" href="style.css" />
+  <script>
+    // тема — до первой отрисовки, чтобы не мигал тёмный фон при светлой теме
+    try { document.documentElement.dataset.theme = localStorage.getItem('rail-theme') === 'light' ? 'light' : 'dark'; } catch (e) { document.documentElement.dataset.theme = 'dark'; }
+  </script>
   <script type="importmap">
     {
       "imports": {
@@ -25,6 +29,10 @@
   <div class="left-col">
   <header class="panel title-card">
     <div class="eyebrow">3D-карта · реальный рельеф</div>
+    <button class="theme-btn" id="themeBtn" title="Светлая тема" aria-label="Светлая тема">
+      <svg class="sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.5v2.2M12 19.3v2.2M2.5 12h2.2M19.3 12h2.2M5.3 5.3l1.6 1.6M17.1 17.1l1.6 1.6M5.3 18.7l1.6-1.6M17.1 6.9l1.6-1.6"/></svg>
+      <svg class="moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5z"/></svg>
+    </button>
     <h1>Железные дороги Таджикистана</h1>
     <div class="stats" id="stats"></div>
   </header>
